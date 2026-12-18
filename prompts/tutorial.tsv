@@ -1,0 +1,40 @@
+# Target-style training script for tutorials and short videos (interleaved sections).
+# Read each line in the delivery you want the clone to learn: tutorial lines calm and clear, short-video lines punchy.
+# Sections: walk(through), concept, shorts, frame (intros/outros), numbers, tone, generic UI narration.
+# Replace the subject matter with your own domain: training text should sound like what you will generate.
+tutorial_001_walk	Let's start from the home screen. Up in the top menu, open Projects, then click New. This is where everything begins, and it's where you'll come back whenever you want to start over.
+tutorial_002_shorts	Still doing this in a spreadsheet? Here's a faster way.
+tutorial_003_tone	Honestly? This used to take me most of an afternoon. Now I can do it while my coffee is still hot.
+tutorial_004_concept	So what's a workspace, anyway? It's a folder with rules. Everything inside it shares the same settings, and anything outside it doesn't.
+tutorial_005_frame	Hey everyone, welcome back. Today we're tackling something we all have to do, and most of us put off: cleaning up old files.
+tutorial_006_numbers	This project has twelve folders, a hundred and forty files, and eight shared links, adding up to a little over two gigabytes.
+tutorial_007_walk	Click New Project and give it a name you'll recognize later. I like to name mine after the client or the month, so they're easy to find again.
+tutorial_008_generic	To get started, open the settings menu in the top right corner, and select the account tab.
+tutorial_009_shorts	This one habit saves me twenty minutes every single day.
+tutorial_010_tone	I'm not going to pretend this part is exciting. But it's important, so stick with me for a minute.
+tutorial_011_walk	Now we need some data. You can type it in one row at a time, but if you already have a spreadsheet, importing it is much faster. Excel, CSV, and tab-separated files all work.
+tutorial_012_concept	Templates are where the real time savings are. Set things up once, and every new project starts out exactly the way you like it.
+tutorial_013_frame	In this video, I'll walk you through the whole process, step by step. Feel free to skip ahead using the chapters below.
+tutorial_014_shorts	My upload failed three times. Here's how I stopped it from ever happening again.
+tutorial_015_walk	Once the file is uploaded, take a second to check the columns. The app lines them up for you, but it's always worth a quick look before you continue.
+tutorial_016_numbers	The cheapest plan came in at nine dollars and ninety-nine cents a month. The most expensive was over forty.
+tutorial_017_generic	If you don't see that option, make sure you're signed in with an administrator account.
+tutorial_018_tone	Okay, that's not what I expected. Let's figure out what happened.
+tutorial_019_walk	Here's the part I really like. Before anything gets saved, every row is checked. If something's missing, you'll know right now, not three steps later.
+tutorial_020_shorts	Three options. Three very different prices. Always check all of them.
+tutorial_021_concept	A version is a snapshot of your project at one moment. You can always go back to it, even after you've changed everything since.
+tutorial_022_frame	Before we dive in, a quick note. I'm doing this in real time, without speeding anything up, so you can see exactly how long it takes.
+tutorial_023_walk	With everything selected, you can change several items at once. If twenty files all need the same tag, there's no reason to set it twenty times.
+tutorial_024_tone	See that red warning? That's the app doing its job. It just saved us from a broken export.
+tutorial_025_shorts	Stop guessing. Let the checklist catch the mistakes for you.
+tutorial_026_numbers	Each image is nineteen twenty by ten eighty pixels, and the whole batch is about forty-two megabytes.
+tutorial_027_generic	You can drag and drop files right onto the page, or click the upload button to browse for them.
+tutorial_028_concept	Why does the order matter? Because each step uses the result of the one before it. Skip one, and everything after it is working with the wrong numbers.
+tutorial_029_frame	That's it for today. If this helped, you know what to do, and I'll see you in the next one.
+tutorial_030_walk	Next, open the Share menu. You can invite people by email, or copy a link that anyone in your team can open.
+tutorial_031_tone	Wait, wait. Go back. Did you see that? It updated before I even clicked save.
+tutorial_032_numbers	Version three point two was released on the fourteenth of March, and it's about thirty percent faster than three point one.
+tutorial_033_shorts	You don't need a new tool. You need to use the one you have properly. Watch.
+tutorial_034_concept	Think of permissions like keys. Some people get a key to the front door, some get a key to one room, and only a few get the master key.
+tutorial_035_generic	Press Escape at any time to close the dialog without saving your changes.
+tutorial_036_walk	Finally, click Export, choose the format you want, and pick a folder. The file is ready in a few seconds, and you'll get a notification when it's done.

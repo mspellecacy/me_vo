@@ -1,0 +1,12 @@
+# Spoken respellings applied to text before synthesis, and to training text so the two match.
+# Format: written<TAB>spoken. Case-sensitive, whole-word. Longer entries are applied first.
+# Add your product names and acronyms, spelled the way you say them. Captions keep the original text.
+SQL	sequel
+GUI	gooey
+CLIs	C L Is
+CLI	C L I
+APIs	A P Is
+API	A P I
+URLs	U R Ls
+URL	U R L
+&	and

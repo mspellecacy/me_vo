@@ -1,0 +1,10 @@
+#!/usr/bin/env sh
+# Run a command with the Intel GPU runtime hidden, so torch runs CPU-only.
+# Useful when the Intel compute runtime is broken: a broken runtime can abort the process as soon as
+# anything (e.g. autograd's backward) initializes the XPU.
+#   scripts/cpu-only uv run python -m mevo.finetune.sft --device cpu ...
+export ZE_ENABLE_ALT_DRIVERS=libze_disabled_by_cpu_only.so
+OCL_ICD_VENDORS="$(mktemp -d)"
+export OCL_ICD_VENDORS
+export ONEAPI_DEVICE_SELECTOR='!opencl:*'
+exec "$@"
