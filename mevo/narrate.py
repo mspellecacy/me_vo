@@ -44,7 +44,7 @@ import numpy as np
 import soundfile as sf
 
 from mevo.audio import active_level_db, trim
-from mevo import config, quality
+from mevo import config, presets, quality
 from mevo.clone import ROOT, ref_from_take
 from mevo.profile import add_argument as add_profile_argument
 from mevo.profile import from_args as profile_from_args
@@ -137,13 +137,15 @@ class Voice:
         if key in self.memo:
             y, sr = self.memo[key]
             return y.copy(), sr, 0.0
+        if not self.custom:
+            prompt = self.prompt(ref_id)
         self.torch.manual_seed(seed)
         t = time.time()
         if self.custom:
             wavs, sr = self.tts.generate_custom_voice(text=text, speaker=self.speaker, language="Auto", **self.kw)
         else:
             wavs, sr = self.tts.generate_voice_clone(text=text, language="English",
-                                                     voice_clone_prompt=self.prompt(ref_id), **self.kw)
+                                                     voice_clone_prompt=prompt, **self.kw)
         y = np.asarray(wavs[0], dtype=np.float32)
         self.memo[key] = (y, sr)
         return y.copy(), sr, time.time() - t
@@ -185,13 +187,15 @@ def group_ref_seed(g, ref, seed):
 def assemble(voice, lines, plan, lexicon, ref, gap, v, log):
     """Generate the passes for one variant and join them. Returns (take, sr, pieces)."""
     chunks, pieces, sr = [], [], None
-    for i, g in enumerate(groups_for(lines, plan["mode"], ref, plan["seed"]), 1):
+    groups = groups_for(lines, plan["mode"], ref, plan["seed"])
+    for i, g in enumerate(groups, 1):
         r, s = group_ref_seed(g, ref, plan["seed"])
         s += v - 1
         spoken = " ".join(respell(l["text"], lexicon) for l in g)
         y, sr, took, checks = quality.generate(voice, spoken, r, s, plan, log)
         y = trim(y, sr)
-        y *= np.float32(10 ** ((-20.0 - active_level_db(y, sr)) / 20))        # level-match pieces
+        if len(groups) > 1 or plan["level"] != "peak":
+            y *= np.float32(10 ** ((-20.0 - active_level_db(y, sr)) / 20))
         gid = "+".join(l["id"] for l in g)
         log(f"[v{v}] piece {i}: {gid}: {len(y) / sr:.1f}s ({r}, seed {s}, {took:.0f}s)")
         pieces.append((gid, y, r, s, spoken, [l["id"] for l in g], checks))
@@ -279,6 +283,8 @@ def run_plan(plan: dict, out_dir: Path, log=print):
     lexicon = load_lexicon(Path(plan.get("lexicon") or config.lexicon()))
     if plan.get("preset"):
         voice.kw = {**quality.PRESETS[plan["preset"]], **voice.kw}
+    if "max_new_tokens" in plan:
+        voice.kw["max_new_tokens"] = plan["max_new_tokens"]
     if voice.custom:
         log("Custom voice uses the checkpoint speaker. Reference IDs only affect grouping.")
     stem = plan["name"]
@@ -305,15 +311,15 @@ def main():
     ap.add_argument("narration", type=Path, nargs="?")
     ap.add_argument("--plan", type=Path, help="JSON plan with inline lines and options. Quality flags and temperature override plan values.")
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--mode", choices=["full", "lines", "stitched"], default="lines")
+    ap.add_argument("--mode", choices=["full", "lines", "stitched"], default=None)
     add_profile_argument(ap)
     ap.add_argument("--name", default=None, help="output stem (default: <profile>-<ref-id>)")
     ap.add_argument("--only", nargs="+", default=[], metavar="ID", help="render just these ids")
-    ap.add_argument("--model", default="base-1.7B", help="base-1.7B | base-0.6B | path to a checkpoint")
-    ap.add_argument("--ref-id", default="ref_tutorial", help="default style reference (prompts/refs.tsv)")
+    ap.add_argument("--model", default=None, help="base-1.7B | base-0.6B | path to a checkpoint")
+    ap.add_argument("--ref-id", default=None, help="default style reference (prompts/refs.tsv)")
     ap.add_argument("--speaker", default=None, help="fine-tuned custom_voice checkpoints")
     ap.add_argument("--variants", type=int, default=1)
-    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--gap", type=float, default=0.45, help="stitched: seconds of silence between pieces")
     ap.add_argument("--solo", nargs="+", default=[], metavar="ID", help="stitched: generate these lines alone")
     ap.add_argument("--replace", nargs="+", default=[], metavar="ID",
@@ -322,13 +328,13 @@ def main():
     ap.add_argument("--seed-for", nargs="+", default=[], metavar="ID=N", help="per-line seed")
     ap.add_argument("--every-line-solo", action="store_true", help="stitched: every line alone")
     ap.add_argument("--lexicon", type=Path, default=None, help="default: the configured lexicon (mevo.config)")
-    ap.add_argument("--level", choices=["peak", "loudnorm"], default="peak")
+    ap.add_argument("--level", choices=["peak", "loudnorm"], default=None)
     ap.add_argument("--lufs", type=float, default=-16.0, help="only with --level loudnorm")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--temperature", type=float, default=None)
-    ap.add_argument("--verify", action="store_true", default=None)
+    ap.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument("--adaptive", action="store_true", default=None, help="punctuation-based pauses")
-    ap.add_argument("--preset", choices=quality.PRESETS)
+    ap.add_argument("--preset", help="profile preset, sampling preset, or none")
     ap.add_argument("--max-words", type=int, help="maximum whitespace-separated words per pass")
     ap.add_argument("--attempts", type=int)
     ap.add_argument("--max-wer", type=float)
@@ -336,7 +342,20 @@ def main():
 
     if args.plan:
         plan = json.loads(args.plan.read_text(encoding="utf-8"))
+        # Resolved plans (including worker jobs) must replay without inheriting new defaults.
+        name = args.preset if args.preset is not None else plan.get("preset")
+        if name is not None:
+            plan.pop("preset", None)
+            profile = profile_from_args(plan.get("profile"))
+            plan = {"profile": profile.id, "model": "base-1.7B", "mode": "lines", "ref": "ref_tutorial",
+                    "variants": 1, "seed": 1, "gap": .45, "name": "take",
+                    **presets.settings(profile.id, name), **plan}
     else:
+        profile = profile_from_args(args.profile)
+        name = args.preset
+        if name is None and (args.speaker or (args.model and args.model not in MODELS)):
+            name = "none"
+        options = presets.settings(profile.id, name)
         if not args.narration:
             raise SystemExit("give a narration.json or --plan")
         lines = json.loads(args.narration.read_text(encoding="utf-8"))
@@ -356,13 +375,16 @@ def main():
                 l["ref"] = refs[l["id"]]
             if l["id"] in seeds:
                 l["seed"] = seeds[l["id"]]
-        plan = {"lines": lines, "mode": args.mode, "ref": args.ref_id, "seed": args.seed,
-                "variants": args.variants, "gap": args.gap, "model": args.model, "speaker": args.speaker,
-                "profile": profile_from_args(args.profile).id,
-                "name": args.name or f"{profile_from_args(args.profile).id}-{(args.speaker or args.ref_id).replace('_', '-')}",
-                "level": args.level, "lufs": args.lufs, "lexicon": str(args.lexicon or config.lexicon()), "device": args.device,
-                "temperature": args.temperature}
-    for key in ("verify", "adaptive", "preset", "max_words", "attempts", "max_wer", "temperature"):
+        plan = {"mode": "lines", "ref": "ref_tutorial", "seed": 1, "model": "base-1.7B",
+                **options, "lines": lines, "profile": profile.id, "speaker": args.speaker,
+                "variants": args.variants, "gap": args.gap, "lufs": args.lufs,
+                "lexicon": str(args.lexicon or config.lexicon()), "device": args.device}
+        for key, value in (("mode", args.mode), ("ref", args.ref_id), ("seed", args.seed),
+                           ("model", args.model), ("level", args.level)):
+            if value is not None:
+                plan[key] = value
+        plan["name"] = args.name or f"{profile.id}-{(args.speaker or plan['ref']).replace('_', '-')}"
+    for key in ("verify", "adaptive", "max_words", "attempts", "max_wer", "temperature"):
         if getattr(args, key) is not None:
             plan[key] = getattr(args, key)
     plan.setdefault("lufs", -16.0)

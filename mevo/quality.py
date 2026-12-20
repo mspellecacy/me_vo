@@ -15,6 +15,13 @@ PRESETS = {
 def score(text, heard, seconds, tolerance=.15):
     expected = norm_words(text)
     words = norm_words(heard)
+    # A recognizer may collapse a spoken domain into a single name and suffix.
+    # Expand only an exact match, before both scoring and checking the ending.
+    if len(expected) >= 3 and expected[-2] == "dot" and len(words) >= 2 and words[-1] == expected[-1]:
+        for count in range(1, min(4, len(expected) - 2) + 1):
+            if "".join(expected[-count-2:-2]) == words[-2]:
+                words[-2:] = expected[-count-2:]
+                break
     # Word-level Levenshtein distance with one row of working memory.
     row = list(range(len(words) + 1))
     for i, word in enumerate(expected, 1):
@@ -23,10 +30,6 @@ def score(text, heard, seconds, tolerance=.15):
             row.append(min(prev[j] + 1, row[-1] + 1, prev[j-1] + (word != other)))
     wer = row[-1] / max(1, len(expected))
     ending = bool(expected) and words[-2:] == expected[-2:]
-    # Whisper often prints a spoken domain as one compound followed by its suffix.
-    if len(expected) >= 3 and expected[-2] == "dot" and len(words) >= 2:
-        ending |= (expected[-1] == words[-1] and
-                   any("".join(expected[-n-2:-2]) == words[-2] for n in range(1, 5)))
     return dict(heard=heard, wer=wer, ending=ending, passed=ending and wer <= tolerance,
                 wpm=round(60 * len(words) / max(seconds, .001), 1))
 
@@ -44,6 +47,12 @@ def phrases(text, limit):
     while len(words) > limit:
         end = next((i for marks in (".?!", ",:;") for i in range(limit, 0, -1)
                     if words[i-1].rstrip('"”').endswith(tuple(marks))), limit)
+        # Keep the name and spoken suffix together when the word budget permits it.
+        if limit >= 3:
+            for i in (end - 1, end):
+                if words[i].lower() == "dot" and 0 < i < len(words) - 1:
+                    end = max(1, i - (2 if limit >= 4 else 1))
+                    break
         yield " ".join(words[:end])
         words = words[end:]
     if words:

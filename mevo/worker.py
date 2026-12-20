@@ -20,6 +20,7 @@ Request (JSON, lines inline; extra keys on a line, like "caption" or "window", a
              {"id": "punchline", "text": "Plan it. Do it. Enjoy it.",
               "replace": true, "ref": "ref_shorts", "seed": 2}]}
 "profile" picks whose voice (default: the configured default profile); refs are looked up in that profile only.
+An optional "preset" selects a local profile preset. Explicit request fields take precedence.
 Each request is tried once. Re-send under a new id to try again; a result id is never overwritten.
 """
 import argparse
@@ -36,14 +37,14 @@ import time
 from pathlib import Path
 
 from mevo.clone import ROOT, available_refs
-from mevo import config
+from mevo import config, presets
 from mevo.profile import default_profile
 from mevo.profile import resolve as resolve_profile
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.json$")
 REF = re.compile(r"^ref_[a-z0-9_]{1,40}$")
-TOP_KEYS = {"id", "lines", "mode", "ref", "seed", "variants", "gap", "name", "model", "level", "note", "profile"}
+TOP_KEYS = {"preset", "id", "lines", "mode", "ref", "seed", "variants", "gap", "name", "model", "level", "note", "profile"}
 MODELS = {"base-1.7B", "base-0.6B"}
 LOCAL = ROOT / "out/worker"     # scratch for every profile's requests (ids are unique)
 
@@ -88,6 +89,8 @@ def validate(req, stem: str) -> dict:
     if not isinstance(pv, str) or not pv:
         raise ValueError('profile must be a profile name, e.g. "me"')
     profile = resolve_profile(pv)   # ValueError for unknown or unsafe names
+    options = presets.settings(profile.id, req.get("preset"))
+    req = {**options, **req}
     refs_ok = available_refs(profile)
     rid = req.get("id", stem)
     if not isinstance(rid, str) or not NAME.match(rid):
@@ -154,7 +157,7 @@ def validate(req, stem: str) -> dict:
         lines.append(line)
     if not [l for l in lines if not l.get("cut")]:
         raise ValueError("every line is cut")
-    return {"id": rid, "profile": profile.id, "lines": lines, "mode": mode, "ref": ref, "seed": seed, "variants": variants,
+    return {**options, "id": rid, "profile": profile.id, "lines": lines, "mode": mode, "ref": ref, "seed": seed, "variants": variants,
             "gap": float(gap), "name": name, "model": model, "level": level, "lufs": -16.0}
 
 

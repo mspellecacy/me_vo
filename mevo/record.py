@@ -17,7 +17,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-import sounddevice as sd
 import soundfile as sf
 
 from mevo.audio import analyze, db
@@ -58,6 +57,8 @@ def load_takes(path: Path) -> dict:
 
 
 def record_until_enter(device, sr: int, channels: int) -> np.ndarray:
+    import sounddevice as sd
+
     chunks = []
 
     def cb(indata, frames, t, status):
@@ -69,6 +70,8 @@ def record_until_enter(device, sr: int, channels: int) -> np.ndarray:
 
 
 def meter(device, sr: int, channels: int, seconds: float):
+    import sounddevice as sd
+
     print(f"Speak at your normal VO volume for {seconds:.0f}s. Aim for peaks between -12 and -6 dBFS.")
     held = np.full(channels, -120.0)
     cur = np.full(channels, -120.0)
@@ -100,6 +103,8 @@ def meter(device, sr: int, channels: int, seconds: float):
 
 
 def main():
+    import sounddevice as sd
+
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--prompts", type=Path, default=ROOT / "prompts/script.tsv")
     add_profile_argument(ap)

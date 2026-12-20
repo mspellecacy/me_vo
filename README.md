@@ -132,13 +132,64 @@ uv run python -m mevo.narrate narration.json --out out/tutorial01 --mode lines -
   will limit hard; `mevo.polish` is an optional gentler chain (compare by ear before adopting it).
 - **Fixing one phrase:** `mevo.splice` swaps a phrase in a finished take for a separately generated clip.
 
+## Profile presets
+
+Add the following keys **inside an existing profile** in the ignored `local/mevo.json`.
+Use a reference ID that belongs to that profile. Omit `default_preset` to select the
+preset only when requested.
+
+```json
+{
+  "default_preset": "guide",
+  "presets": {
+    "guide": {
+      "model": "base-0.6B",
+      "ref": "ref_guide",
+      "mode": "full",
+      "max_words": 50,
+      "max_new_tokens": 450,
+      "verify": true
+    }
+  }
+}
+```
+
+```sh
+uv run python -m mevo.narrate narration.json --preset guide --out out/guide
+uv run python -m mevo.clone --preset guide --text "Welcome to the museum."
+uv run python -m mevo.narrate narration.json --preset none --out out/plain
+```
+
+Explicit CLI settings and worker request fields override the selected preset. A profile
+without a default keeps the original behavior. Reserve `none` to bypass presets and
+`tutorial`, `conversational`, and `energetic` for the built-in sampling settings.
+Use `--no-verify` to disable verification on a single narration job. Other supported
+local fields are `seed`, `level`, `temperature`, `adaptive`, `attempts` and `max_wer`.
+The token cap applies to each generation. For line-level reference changes, use
+`--mode stitched`. Single-pass peak output skips intermediate level matching.
+
+Preset cloning produces one file per variant, treating a text file as one passage
+before any length limits or retries. Raw clone options such as a model path, reference
+file, speaker or language bypass the profile default. Narration with a custom checkpoint
+or speaker also bypasses the implicit default. Saved plans without a preset replay
+their recorded options independently of the current profile default.
+
+Worker requests may include a preset name, for example
+`{"id":"tour","preset":"guide","lines":[{"id":"intro","text":"Welcome to the museum."}]}`.
+The worker resolves the name locally within the selected profile and validates the
+result against its supported models and available references. Requests cannot supply
+preset definitions or paths. Resolved render options and transcripts can appear in
+worker results and logs. Keep recordings, private configuration, checkpoints and
+reports in ignored storage. Only share reports with intended recipients.
+
 ## Quality tools
 
 All generation changes are opt-in. Start with a short held-out script and keep the original
 render for comparison. The commands below use the local CLI.
 
 ```sh
-uv run python -m mevo.audit data/dataset > audit.json
+mkdir -p out
+uv run python -m mevo.audit data/dataset > out/audit.json
 uv run python -m mevo.narrate narration.json --mode stitched --out out/test \
     --verify --max-words 30 --adaptive --preset tutorial
 uv run python -m mevo.evaluate out/test/manifest.json --out out/review.html
@@ -162,8 +213,8 @@ uv run python -m mevo.evaluate out/test/manifest.json --out out/review.html
   for candidate seeds. Evaluate final WAVs separately to check splices.
 - Experimental presets are tutorial, conversational and energetic. Explicit temperature
   wins over a preset. Custom checkpoints use their saved speaker regardless of reference ID.
-  Quality flags also work as plan fields using underscores. The remote worker keeps its
-  existing request schema.
+  Quality flags also work as plan fields using underscores. Configure verification and
+  length limits on the worker through local profile presets.
 
 Compare checkpoints on the same plan or existing manifest. The benchmark disables verification
 and clears temperature overrides to measure raw preset performance. Use a fresh output directory.
