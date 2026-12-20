@@ -37,7 +37,7 @@ def checkpoint_state(model, log=print):
     same way, so for a bf16 base this reports how much of the update such a load keeps."""
     state = {k: v.detach().to("cpu").clone() for k, v in model.state_dict().items()
              if not k.startswith("speaker_encoder")}
-    kept, energy, dtype = 0., 0., None
+    error, energy, dtype = 0., 0., None
     for name, module in model.named_modules():
         if isinstance(module, Adapter):
             base = state.pop(name + ".base.weight")
@@ -46,13 +46,13 @@ def checkpoint_state(model, log=print):
             state[name + ".weight"] = merged
             if base.dtype != torch.float32:
                 dtype = base.dtype
-                kept += float(((merged.to(base.dtype).float() - base.float()) * delta).sum())
+                error += float(((merged.to(base.dtype).float() - base.float() - delta) ** 2).sum())
                 energy += float((delta * delta).sum())
             if module.base.bias is not None:
                 state[name + ".bias"] = state.pop(name + ".base.bias")
     if energy:
-        share = kept / energy
-        log(f"LoRA: merged weights saved in fp32. Loaded in {str(dtype).removeprefix('torch.')} (the GPU default) "
-            f"they keep about {share:.0%} of the update" + ("" if share >= .9 else
-            "; WARNING: most of it rounds away there. Compare renders with --device cpu (fp32)") + ".")
+        share = (error / energy) ** .5
+        log(f"LoRA: merged weights saved in fp32. Loaded in {str(dtype).removeprefix('torch.')} (the GPU default), "
+            f"rounding changes the update by about {share:.0%}" + ("" if share < .25 else
+            "; WARNING: much of it is lost there. Compare renders with --device cpu (fp32)") + ".")
     return state

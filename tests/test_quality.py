@@ -47,12 +47,12 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(parts, ["One.", "Two three four,", "five six seven eight", "nine ten"])
         self.assertEqual(quality.pause("Why?", .45, True), .4)
 
-    @patch("mevo.quality.heard_words", side_effect=[[], [("ok", 0, 1)]])
+    @patch("mevo.quality.transcribe", side_effect=["", "OK."])
     def test_retry(self, heard):
         *_, history = quality.generate(self.voice, "ok", "ref", 2, self.plan, Mock())
         self.assertEqual([c["seed"] for c in history], [2, 5])
 
-    @patch("mevo.quality.heard_words", return_value=[])
+    @patch("mevo.quality.transcribe", return_value="")
     def test_exhaustion(self, heard):
         with self.assertRaises(ValueError):
             quality.generate(self.voice, "ok", "ref", 1, self.plan, Mock())
@@ -105,15 +105,19 @@ class QualityTests(unittest.TestCase):
         self.assertFalse(quality.score("Open the C L I", "open the cli", 2)["passed"])
         self.assertFalse(quality.score("Open the C L I", "open the gooey", 2, rules=rules)["passed"])
 
-    @patch("mevo.quality.heard_words", return_value=[("now", 0, 1), ("open", 0, 1), ("the", 0, 1), ("cli", 0, 1)])
+    @patch("mevo.quality.transcribe", return_value="Now open the CLI.")
     def test_verify_with_lexicon(self, heard):
         plan = dict(self.plan, lexicon=str(LEXICON))
         *_, history = quality.generate(self.voice, "Now open the C L I.", "ref", 1, plan, Mock())
         self.assertEqual([c["passed"] for c in history], [True])
 
-    def test_asr_rewrites(self):
-        config.save({"episodes": {"asr_normalise": [["examplecorp", "example corp"]]}})
-        self.assertTrue(quality.score("Try Example Corp today", "try examplecorp today", 2)["passed"])
+    @patch("mevo.quality.transcribe", return_value="Visit ExampleCorp.io today.")
+    def test_asr_rewrites(self, heard):
+        config.save({"episodes": {"asr_normalise": [["examplecorp", "example corp"], [".io", " dot io"]]}})
+        y = np.zeros(2400, dtype=np.float32)
+        self.assertTrue(quality.evaluate("Visit Example Corp dot io today.", y, 24000, rules=())["passed"])
+        config.save({})
+        self.assertFalse(quality.evaluate("Visit Example Corp dot io today.", y, 24000, rules=())["passed"])
 
     def test_split_levels_matched(self):
         rng = np.random.default_rng(0)

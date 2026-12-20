@@ -7,7 +7,7 @@ import numpy as np
 
 from mevo import config
 from mevo.audio import active_level_db, trim
-from mevo.splice import heard_words
+from mevo.splice import asr
 
 PRESETS = {
     "tutorial": dict(temperature=.7, top_p=.85, top_k=40, repetition_penalty=1.05),
@@ -75,12 +75,19 @@ def score(text, heard, seconds, tolerance=.15, rules=()):
                 wpm=round(60 * len(normalise(heard)) / max(seconds, .001), 1))
 
 
+def transcribe(y, sr):
+    """Whisper's text as written (punctuation kept, so rewrites like ".co" -> " dot co" can apply)."""
+    import soxr
+
+    segs, _ = asr().transcribe(soxr.resample(y, sr, 16000).astype(np.float32), language="en", beam_size=5)
+    return " ".join(s.text.strip() for s in segs)
+
+
 def evaluate(text, y, sr, tolerance=.15, rules=None):
     """Score audio against text. rules: from load_rules (default: the configured lexicon)."""
     if rules is None:
         rules = load_rules(config.lexicon())
-    heard = " ".join(w for w, *_ in heard_words(y, sr))
-    return score(text, heard, len(y) / sr, tolerance, rules)
+    return score(text, transcribe(y, sr), len(y) / sr, tolerance, rules)
 
 
 def phrases(text, limit):
