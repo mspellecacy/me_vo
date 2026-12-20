@@ -132,6 +132,120 @@ uv run python -m mevo.narrate narration.json --out out/tutorial01 --mode lines -
   will limit hard; `mevo.polish` is an optional gentler chain (compare by ear before adopting it).
 - **Fixing one phrase:** `mevo.splice` swaps a phrase in a finished take for a separately generated clip.
 
+## Profile presets
+
+Add the following keys **inside an existing profile** in the ignored `local/mevo.json`.
+Use a reference ID that belongs to that profile. Omit `default_preset` to select the
+preset only when requested.
+
+```json
+{
+  "default_preset": "guide",
+  "presets": {
+    "guide": {
+      "model": "base-0.6B",
+      "ref": "ref_guide",
+      "mode": "full",
+      "max_words": 50,
+      "max_new_tokens": 450,
+      "verify": true
+    }
+  }
+}
+```
+
+```sh
+uv run python -m mevo.narrate narration.json --preset guide --out out/guide
+uv run python -m mevo.clone --preset guide --text "Welcome to the museum."
+uv run python -m mevo.narrate narration.json --preset none --out out/plain
+```
+
+Explicit CLI settings and worker request fields override the selected preset. A profile
+without a default keeps the original behavior. Reserve `none` to bypass presets and
+`tutorial`, `conversational`, and `energetic` for the built-in sampling settings.
+In `mevo.clone`, a preset without a `ref` keeps clone's usual reference, the profile's `dataset/ref.wav`.
+Use `--no-verify` to disable verification on a single narration job. Other supported
+local fields are `seed`, `level`, `temperature`, `adaptive`, `attempts` and `max_wer`.
+The token cap applies to each generation. For line-level reference changes, use
+`--mode stitched`. Single-pass peak output skips intermediate level matching. Passes split by
+`--max-words` or by a failed check are level-matched before they are joined.
+
+Preset cloning produces one file per variant, treating a text file as one passage
+before any length limits or retries. Raw clone options such as a model path, reference
+file, speaker or language bypass the profile default. Narration with a custom checkpoint
+or speaker also bypasses the implicit default. Saved plans without a preset replay
+their recorded options independently of the current profile default.
+
+Worker requests may include a preset name, for example
+`{"id":"tour","preset":"guide","lines":[{"id":"intro","text":"Welcome to the museum."}]}`.
+The worker resolves the name locally within the selected profile and validates the
+result against its supported models and available references. Requests cannot supply
+preset definitions or paths. Resolved render options and transcripts can appear in
+worker results and logs. Keep recordings, private configuration, checkpoints and
+reports in ignored storage. Only share reports with intended recipients.
+
+## Quality tools
+
+All generation changes are opt-in. Start with a short held-out script and keep the original
+render for comparison. The commands below use the local CLI.
+
+```sh
+mkdir -p out
+uv run python -m mevo.audit data/dataset > out/audit.json
+uv run python -m mevo.narrate narration.json --mode stitched --out out/test \
+    --verify --max-words 30 --adaptive --preset tutorial
+uv run python -m mevo.evaluate out/test/manifest.json --out out/review.html
+```
+
+- The audit reads prepared mono WAVs listed in train_raw.jsonl. It reports duplicate samples,
+  recording warnings, duration distribution and median speaking rate. Add `--verify` to compare
+  transcripts too (`--lexicon` if the dataset was prepared with a non-default one). Review
+  warnings before excluding clips, since trimming and leveling change the recorder's measurements. For longer narration, record more 10–20 second passages with
+  natural transitions. Keep some real reads out of training for comparison.
+- `--max-words` limits each generation after pronunciation substitutions. Start around the
+  median words per minute divided by six for ten-second passes. Splits prefer sentences,
+  then clauses, then spaces. `--adaptive` chooses pauses by punctuation in seconds
+  (question 0.40, statement 0.28, exclamation 0.32, comma 0.14, other 0.20), overriding the fixed gap.
+- `--verify` uses the same English Whisper model as splicing. First use may download weights.
+  Each generated passage must match the last two normalized words and meet `--max-wer`
+  (default 0.15). A compact spelling of a spoken domain is allowed at the end. Script and
+  transcript both go through the lexicon and the `episodes.asr_normalise` rewrites first, so
+  Whisper writing "SQL" for a spoken "sequel" still matches. Numbers and terms missing from the
+  lexicon can still cause false rejections. Retries advance by the variant count.
+  After `--attempts` (default 3), longer passages split again. Failed passages of eight
+  words or fewer stop the render. Check the log for failures and the manifest's checks
+  for candidate seeds. Evaluate final WAVs separately to check splices.
+- Experimental presets are tutorial, conversational and energetic. Explicit temperature
+  wins over a preset. Custom checkpoints use their saved speaker regardless of reference ID.
+  Quality flags also work as plan fields using underscores. Configure verification and
+  length limits on the worker through local profile presets.
+
+Compare checkpoints on the same plan or existing manifest. The benchmark disables verification
+and clears temperature overrides to measure raw preset performance. Use a fresh output directory.
+
+```sh
+uv run python -m mevo.benchmark out/custom/manifest.json --models out/ft/checkpoint-epoch-{1,2} \
+    --presets default tutorial --variants 3 --out out/comparison
+uv run python -m mevo.evaluate out/comparison/*/manifest.json --reference data/dataset/ref.wav \
+    --out out/comparison/voices.html
+```
+
+Use a plan with a speaker for custom checkpoints. Reports link local audio and save JSON alongside
+the HTML. They include transcription error, completion checks, speech rate, pauses of at least
+250 ms, rough pitch percentiles (10/50/90) and duration variability across repeats of identical text.
+Optional speaker cosine similarity uses a local 0.6B Base model on CPU and a mono reference.
+Listen for cadence and emphasis even when scores are good. Reports contain transcripts and local paths.
+
+For experimental LoRA, pass `--lora-rank 16` to `mevo.finetune.sft` with a separate
+`--out out/ft-lora` and the desired Base model via `--init`. Only talker attention projections
+get trainable FP32 adapters (scale 2, dropout 0.05). Checkpoints merge updates into ordinary
+custom voice weights, saved in fp32. GPU rendering loads them in bf16, which rounds small updates
+away: each save prints how much of the update a bf16 load keeps, with a warning when most of it is
+lost. Compare against `--device cpu`, which renders in fp32. Checkpoints still need full disk space.
+Test with `--max-steps 1 --no-save` before a long run. No adapter-only resume is provided.
+
+Run tests with `uv run python -m unittest discover -s tests`.
+
 ## Profiles: more than one voice
 
 Each speaker is a profile. Without a config there's one profile, `me`, whose files live in `data/` and `out/`.
@@ -173,6 +287,9 @@ connects to the GPU machine. The request format is in the module docstring.
 uv run python -m mevo.worker            # keep running; Ctrl-C to stop
 uv run python -m mevo.worker --once     # handle the queue once
 ```
+
+A render may take `--render-timeout` seconds (default 3600; plans that verify get `attempts` times that). One that
+runs over is stopped and its request goes to `requests/failed/` with the end of its log.
 
 ## Reading real voice-over line by line (`mevo.episodes`)
 

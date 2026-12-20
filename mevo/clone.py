@@ -13,6 +13,8 @@ Another speaker: --profile alex (references, the default reference clip and the 
 --text-file: one line or paragraph per generation; results are joined with a short gap.
 """
 import argparse
+import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -99,9 +101,40 @@ def load_synth(model, ref=None, ref_text=None, speaker=None, language=None, devi
     return (lambda t: tts.generate_voice_clone(text=t, language=language, voice_clone_prompt=prompt, **gen_kw)), tts
 
 
+def render_preset(args, prof, options):
+    """Use the same generation and verification path as narration, keeping clone output names."""
+    from mevo.narrate import run_plan
+
+    text = args.text_file.read_text(encoding="utf-8") if args.text_file else args.text
+    if not text.strip():
+        raise SystemExit("empty text")
+    # No ref in the preset or --ref-id: keep raw cloning's reference, the profile's dataset ref.wav (ref None).
+    plan = {"model": "base-1.7B", "ref": None, "level": "peak", "seed": 1,
+            **options, "profile": prof.id, "mode": "full", "name": "take", "device": args.device,
+            "lines": [{"id": "text", "text": text}], "gap": args.gap, "variants": args.variants,
+            "lufs": -16.0}
+    for key, value in (("ref", args.ref_id), ("seed", args.seed), ("temperature", args.temperature)):
+        if value is not None:
+            plan[key] = value
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        result = run_plan(plan, Path(tmp))
+        for take in result["takes"]:
+            dest = args.out
+            if args.variants > 1:
+                dest = dest.with_name(f"{dest.stem}_v{take['variant']}{dest.suffix}")
+            source = Path(tmp) / take["file"]
+            if dest.suffix.lower() == ".wav":
+                shutil.copyfile(source, dest)
+            else:
+                sf.write(dest, *sf.read(source))
+            print(f"wrote {dest}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model", default=str(ROOT / "models/Qwen3-TTS-12Hz-1.7B-Base"))
+    ap.add_argument("--model")
+    ap.add_argument("--preset", help="profile preset, sampling preset, or none")
     add_profile_argument(ap)
     ap.add_argument("--ref", default=None, help="reference clip (any sr; default: the profile's dataset ref.wav)")
     ap.add_argument("--ref-text", default=None, help="transcript of --ref (default: <ref>.txt next to it)")
@@ -124,10 +157,21 @@ def main():
     ap.add_argument("--temperature", type=float, default=None)
     args = ap.parse_args()
 
-    import torch
+    from mevo import presets
 
     prof = profile_from_args(args.profile)
     args.out = args.out or prof.out / "clone.wav"
+    raw = args.model or args.ref or args.ref_text or args.speaker or args.xvec_only or args.language
+    if raw and args.preset not in (None, "none"):
+        ap.error("use --ref-id with presets. Explicit model, reference file and language use raw cloning")
+    if not raw:
+        options = presets.settings(prof.id, args.preset)
+        if options:
+            return render_preset(args, prof, options)
+
+    import torch
+
+    args.model = args.model or str(ROOT / "models/Qwen3-TTS-12Hz-1.7B-Base")
     if args.ref_id:
         args.ref, args.ref_text = ref_from_take(args.ref_id, prof)
     args.ref = args.ref or str(prof.dataset / "ref.wav")

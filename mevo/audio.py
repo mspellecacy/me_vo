@@ -88,3 +88,17 @@ def analyze(y: np.ndarray, sr: int, text: str) -> dict:
         "chars_per_s": round(cps, 1),
         "issues": issues,
     }
+
+
+def trim(y: np.ndarray, sr: int) -> np.ndarray:
+    """Cut leading/trailing silence (30 ms pad) with 10 ms fades."""
+    b = speech_bounds(y, sr)
+    if b:
+        pad = int(0.03 * sr)
+        y = y[max(0, b[0] - pad): min(len(y), b[1] + pad)]
+    y = y.astype(np.float32).copy()
+    fade = min(len(y) // 4, int(0.01 * sr))
+    if fade:
+        y[:fade] *= np.linspace(0, 1, fade, dtype=np.float32)
+        y[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+    return y
