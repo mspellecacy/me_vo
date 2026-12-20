@@ -43,8 +43,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from mevo.audio import active_level_db, speech_bounds
-from mevo import config
+from mevo.audio import active_level_db, trim
+from mevo import config, quality
 from mevo.clone import ROOT, ref_from_take
 from mevo.profile import add_argument as add_profile_argument
 from mevo.profile import from_args as profile_from_args
@@ -100,20 +100,6 @@ def finalize(y: np.ndarray, sr: int, out: Path, lufs: float = -16.0, level: str 
     finally:
         raw.unlink(missing_ok=True)
     return sf.info(out).duration
-
-
-def trim(y: np.ndarray, sr: int) -> np.ndarray:
-    """Cut leading/trailing silence (30 ms pad) with 10 ms fades."""
-    b = speech_bounds(y, sr)
-    if b:
-        pad = int(0.03 * sr)
-        y = y[max(0, b[0] - pad): min(len(y), b[1] + pad)]
-    y = y.astype(np.float32).copy()
-    fade = min(len(y) // 4, int(0.01 * sr))
-    if fade:
-        y[:fade] *= np.linspace(0, 1, fade, dtype=np.float32)
-        y[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
-    return y
 
 
 class Voice:
@@ -203,13 +189,13 @@ def assemble(voice, lines, plan, lexicon, ref, gap, v, log):
         r, s = group_ref_seed(g, ref, plan["seed"])
         s += v - 1
         spoken = " ".join(respell(l["text"], lexicon) for l in g)
-        y, sr, took = voice.say(spoken, r, s)
+        y, sr, took, checks = quality.generate(voice, spoken, r, s, plan, log)
         y = trim(y, sr)
         y *= np.float32(10 ** ((-20.0 - active_level_db(y, sr)) / 20))        # level-match pieces
         gid = "+".join(l["id"] for l in g)
         log(f"[v{v}] piece {i}: {gid}: {len(y) / sr:.1f}s ({r}, seed {s}, {took:.0f}s)")
-        pieces.append((gid, y, r, s, spoken, [l["id"] for l in g]))
-        chunks += [y, np.zeros(int(gap * sr), dtype=np.float32)]
+        pieces.append((gid, y, r, s, spoken, [l["id"] for l in g], checks))
+        chunks += [y, np.zeros(int(quality.pause(spoken, gap, plan.get("adaptive")) * sr), dtype=np.float32)]
     return np.concatenate(chunks[:-1]), sr, pieces
 
 
@@ -225,11 +211,11 @@ def render_take(voice, plan, lexicon, v, out_dir: Path, stem: str, log):
         for l in lines:
             r, s = l.get("ref", ref), l.get("seed", plan["seed"]) + v - 1
             spoken = respell(l["text"], lexicon)
-            y, sr, took = voice.say(spoken, r, s)
+            y, sr, took, checks = quality.generate(voice, spoken, r, s, plan, log)
             d = finalize(trim(y, sr), sr, vdir / f"{l['id']}.wav", plan["lufs"], plan["level"])
             log(f"[v{v}] {l['id']}: {d:.1f}s ({r}, seed {s}, {took:.0f}s)")
             entry["pieces"].append({"file": str((vdir / f"{l['id']}.wav").relative_to(out_dir)), "ids": [l["id"]],
-                                    "ref": r, "seed": s, "text": l["text"], "spoken": spoken, "duration": round(d, 3)})
+                                    "ref": r, "seed": s, "text": l["text"], "spoken": spoken, "checks": checks, "duration": round(d, 3)})
         return entry
 
     swaps, cuts = [], []
@@ -264,17 +250,17 @@ def render_take(voice, plan, lexicon, v, out_dir: Path, stem: str, log):
 
     pieces_dir = out_dir / f"{stem}_pieces"
     pieces_dir.mkdir(parents=True, exist_ok=True)
-    for i, (gid, y, r, s, spoken, ids) in enumerate(pieces, 1):
+    for i, (gid, y, r, s, spoken, ids, checks) in enumerate(pieces, 1):
         d = finalize(y, sr, pieces_dir / f"{i:02d}_{gid}.wav", plan["lufs"], plan["level"])
-        entry["pieces"].append({"ids": ids, "ref": r, "seed": s, "spoken": spoken, "duration": round(d, 3)})
+        entry["pieces"].append({"ids": ids, "ref": r, "seed": s, "spoken": spoken, "checks": checks, "duration": round(d, 3)})
     for l, keep, resume in sorted(cuts, key=lambda c: -c[1]):                   # last first: offsets stay valid
         r, s = l.get("ref", ref), l.get("seed", plan["seed"]) + v - 1
         spoken = respell(l["text"], lexicon)
-        ins, isr, took = voice.say(spoken, r, s)
+        ins, isr, took, checks = quality.generate(voice, spoken, r, s, plan, log)
         finalize(trim(ins, isr), isr, pieces_dir / f"replace_{l['id']}.wav", plan["lufs"], plan["level"])
         take = replace_segment(take, sr, keep, resume, ins)
         log(f"[v{v}] replaced {l['id']} at {keep / sr:.2f}-{resume / sr:.2f}s ({r}, seed {s}, {took:.0f}s)")
-        entry["replacements"].append({"id": l["id"], "ref": r, "seed": s, "spoken": spoken,
+        entry["replacements"].append({"id": l["id"], "ref": r, "seed": s, "spoken": spoken, "checks": checks,
                                       "cut": [round(keep / sr, 3), round(resume / sr, 3)]})
     name = f"{stem}.wav" if plan["variants"] == 1 else f"{stem}_v{v}.wav"
     d = finalize(take, sr, out_dir / name, plan["lufs"], plan["level"])
@@ -285,10 +271,16 @@ def render_take(voice, plan, lexicon, v, out_dir: Path, stem: str, log):
 
 def run_plan(plan: dict, out_dir: Path, log=print):
     out_dir.mkdir(parents=True, exist_ok=True)
+    if plan.get("max_words", 0) < 0 or plan.get("attempts", 3) < 1 or not 0 <= plan.get("max_wer", .15) <= 1:
+        raise ValueError("Expected nonnegative max_words, positive attempts and max_wer in [0,1]")
     model = MODELS.get(plan["model"], plan["model"])
     voice = Voice(model, plan.get("device", "auto"), plan.get("temperature"), plan.get("speaker"),
                   profile_from_args(plan.get("profile")))
     lexicon = load_lexicon(Path(plan.get("lexicon") or config.lexicon()))
+    if plan.get("preset"):
+        voice.kw = {**quality.PRESETS[plan["preset"]], **voice.kw}
+    if voice.custom:
+        log("Custom voice uses the checkpoint speaker. Reference IDs only affect grouping.")
     stem = plan["name"]
     manifest = {"plan": plan, "takes": []}
     for v in range(1, plan["variants"] + 1):
@@ -311,7 +303,7 @@ def kv(items, cast=str):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("narration", type=Path, nargs="?")
-    ap.add_argument("--plan", type=Path, help="JSON plan (lines inline + options); CLI options are ignored")
+    ap.add_argument("--plan", type=Path, help="JSON plan with inline lines and options. Quality flags and temperature override plan values.")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--mode", choices=["full", "lines", "stitched"], default="lines")
     add_profile_argument(ap)
@@ -334,6 +326,12 @@ def main():
     ap.add_argument("--lufs", type=float, default=-16.0, help="only with --level loudnorm")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--temperature", type=float, default=None)
+    ap.add_argument("--verify", action="store_true", default=None)
+    ap.add_argument("--adaptive", action="store_true", default=None, help="punctuation-based pauses")
+    ap.add_argument("--preset", choices=quality.PRESETS)
+    ap.add_argument("--max-words", type=int, help="maximum whitespace-separated words per pass")
+    ap.add_argument("--attempts", type=int)
+    ap.add_argument("--max-wer", type=float)
     args = ap.parse_args()
 
     if args.plan:
@@ -364,6 +362,9 @@ def main():
                 "name": args.name or f"{profile_from_args(args.profile).id}-{(args.speaker or args.ref_id).replace('_', '-')}",
                 "level": args.level, "lufs": args.lufs, "lexicon": str(args.lexicon or config.lexicon()), "device": args.device,
                 "temperature": args.temperature}
+    for key in ("verify", "adaptive", "preset", "max_words", "attempts", "max_wer", "temperature"):
+        if getattr(args, key) is not None:
+            plan[key] = getattr(args, key)
     plan.setdefault("lufs", -16.0)
     plan.setdefault("level", "peak")
     run_plan(plan, args.out, log=lambda s: print(s, flush=True))

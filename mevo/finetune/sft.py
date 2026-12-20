@@ -33,6 +33,7 @@ from safetensors.torch import save_file
 from torch.utils.data import DataLoader
 from transformers import AutoConfig
 
+from mevo.finetune import lora
 from mevo.finetune.dataset import TTSDataset
 from mevo.gpu import pick_device
 from mevo.profile import ROOT
@@ -71,8 +72,7 @@ def save_checkpoint(model, init_path, out_dir, speaker, spk_emb):
     cfg["talker_config"] = tc
     with open(os.path.join(out_dir, "config.json"), "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2, ensure_ascii=False)
-    state = {k: v.detach().to("cpu").clone() for k, v in model.state_dict().items()
-             if not k.startswith("speaker_encoder")}
+    state = lora.checkpoint_state(model)
     w = state["talker.model.codec_embedding.weight"]
     w[SPK_SLOT] = spk_emb[0].detach().to("cpu").to(w.dtype)
     save_file(state, os.path.join(out_dir, "model.safetensors"))
@@ -102,7 +102,10 @@ def main():
                     help="assert device-side boolean-mask counts match the CPU ones (XPU runtime sanity check)")
     ap.add_argument("--report-updates", action="store_true",
                     help="after training, report the fraction of trainable weights that actually changed")
+    ap.add_argument("--lora-rank", type=int, default=0, help="experimental attention adapters (0 disables)")
     args = ap.parse_args()
+    if args.lora_rank < 0 or (args.lora_rank and args.train_text_emb):
+        ap.error("LoRA requires a positive rank and frozen text embeddings")
 
     prof = profile_from_args(args.profile)
     args.train = args.train or prof.dataset / "train_codes.jsonl"
@@ -133,6 +136,8 @@ def main():
     qwen3tts.model.speaker_encoder.eval()
     if not args.train_text_emb:
         qwen3tts.model.talker.model.text_embedding.requires_grad_(False)
+    if args.lora_rank:
+        print(f"LoRA projections: {lora.install(qwen3tts.model, args.lora_rank)}")
     n_train = sum(p.numel() for p in qwen3tts.model.parameters() if p.requires_grad)
     print(f"trainable params: {n_train / 1e6:.0f}M")
 
