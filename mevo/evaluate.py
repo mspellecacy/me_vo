@@ -10,8 +10,9 @@ from urllib.parse import quote
 import numpy as np
 import soundfile as sf
 
+from mevo import config
 from mevo.audio import silences
-from mevo.quality import evaluate
+from mevo.quality import evaluate, load_rules
 
 
 def pitch_range(y, sr):
@@ -50,13 +51,14 @@ def report(paths, out, similarity=None):
     results = []
     for path in paths:
         manifest = json.loads(path.read_text())
+        rules = load_rules(manifest.get("plan", {}).get("lexicon") or config.lexicon())
         rows = []
         durations = {}
         for name, text in recordings(manifest):
             wav = path.parent / name
             y, sr = sf.read(wav, dtype="float32")
             row = dict(file=str(wav), expected=text, seconds=len(y)/sr,
-                       pitch_hz=pitch_range(y, sr), pauses=len(silences(y, sr, min_s=.25)), **evaluate(text, y, sr))
+                       pitch_hz=pitch_range(y, sr), pauses=len(silences(y, sr, min_s=.25)), **evaluate(text, y, sr, rules=rules))
             if similarity:
                 row["similarity"] = similarity(y, sr)
             durations.setdefault(text, []).append(row["seconds"])

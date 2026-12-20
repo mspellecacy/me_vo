@@ -91,6 +91,21 @@ class PresetTests(unittest.TestCase):
             clone.main()
         self.assertEqual(out.read_bytes(), b"test")
 
+    def test_clone_reference_without_preset_ref(self):
+        def clone_plan(*flags):
+            with patch.object(sys, "argv", ["clone", "--text", "Hello.", "--out", str(self.root / "c.wav"), *flags]), \
+                    patch.object(narrate, "run_plan", return_value={"takes": []}) as run:
+                clone.main()
+            return run.call_args.args[0]
+
+        # A preset without a ref keeps raw cloning's reference (the dataset ref.wav), not ref_tutorial.
+        self.assertIsNone(clone_plan("--preset", "tutorial")["ref"])
+        self.assertEqual(clone_plan("--preset", "tutorial", "--ref-id", "ref_other")["ref"], "ref_other")
+        self.assertEqual(clone_plan()["ref"], "ref_guide")
+        config.save({"profiles": {"me": dict(BUILTIN["me"], presets={"quick": {"verify": True}},
+                                             default_preset="quick")}})
+        self.assertIsNone(clone_plan()["ref"])
+
     def test_custom_reference_and_temperature(self):
         plan = self.cli(self.script, "--ref-id", "ref_other", "--temperature", "0.8")
         with patch.object(narrate, "Voice") as voice, patch.object(narrate, "render_take", return_value={}):

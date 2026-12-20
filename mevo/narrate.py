@@ -128,7 +128,14 @@ class Voice:
 
     def prompt(self, ref_id):
         if ref_id not in self.prompts:
-            ref, ref_text = ref_from_take(ref_id, self.profile)
+            if ref_id is None:          # no style reference named: the profile's main clip, as mevo.clone uses
+                wav = self.profile.dataset / "ref.wav"
+                if not (wav.is_file() and wav.with_suffix(".txt").is_file()):
+                    raise SystemExit(f"{self.profile.name} has no {wav} (+ .txt): run mevo.prepare, or name a "
+                                     f"reference with --ref-id")
+                ref, ref_text = str(wav), wav.with_suffix(".txt").read_text(encoding="utf-8").strip()
+            else:
+                ref, ref_text = ref_from_take(ref_id, self.profile)
             self.prompts[ref_id] = self.tts.create_voice_clone_prompt(ref_audio=ref, ref_text=ref_text)
         return self.prompts[ref_id]
 

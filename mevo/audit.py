@@ -7,10 +7,11 @@ from statistics import median
 
 import soundfile as sf
 
-from mevo import audio, quality
+from mevo import audio, config, quality
 
 
-def audit(dataset, verify=False):
+def audit(dataset, verify=False, lexicon=None):
+    rules = quality.load_rules(lexicon or config.lexicon()) if verify else ()
     seen = {}
     rows = []
     rates = []
@@ -27,7 +28,7 @@ def audit(dataset, verify=False):
         if row["dur_s"]:
             rates.append(60 * len(item["text"].split()) / row["dur_s"])
         if verify and row.get("speech_s"):
-            row["transcript"] = quality.evaluate(item["text"], y, sr)
+            row["transcript"] = quality.evaluate(item["text"], y, sr, rules=rules)
             if not row["transcript"]["passed"]:
                 row["issues"].append("review transcript")
         rows.append(row)
@@ -40,5 +41,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path)
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--lexicon", type=Path, help="the lexicon the dataset was prepared with (default: configured)")
     args = parser.parse_args()
-    print(json.dumps(audit(args.dataset, args.verify), indent=2))
+    print(json.dumps(audit(args.dataset, args.verify, args.lexicon), indent=2))

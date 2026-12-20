@@ -163,10 +163,12 @@ uv run python -m mevo.narrate narration.json --preset none --out out/plain
 Explicit CLI settings and worker request fields override the selected preset. A profile
 without a default keeps the original behavior. Reserve `none` to bypass presets and
 `tutorial`, `conversational`, and `energetic` for the built-in sampling settings.
+In `mevo.clone`, a preset without a `ref` keeps clone's usual reference, the profile's `dataset/ref.wav`.
 Use `--no-verify` to disable verification on a single narration job. Other supported
 local fields are `seed`, `level`, `temperature`, `adaptive`, `attempts` and `max_wer`.
 The token cap applies to each generation. For line-level reference changes, use
-`--mode stitched`. Single-pass peak output skips intermediate level matching.
+`--mode stitched`. Single-pass peak output skips intermediate level matching. Passes split by
+`--max-words` or by a failed check are level-matched before they are joined.
 
 Preset cloning produces one file per variant, treating a text file as one passage
 before any length limits or retries. Raw clone options such as a model path, reference
@@ -197,8 +199,8 @@ uv run python -m mevo.evaluate out/test/manifest.json --out out/review.html
 
 - The audit reads prepared mono WAVs listed in train_raw.jsonl. It reports duplicate samples,
   recording warnings, duration distribution and median speaking rate. Add `--verify` to compare
-  transcripts too. Review warnings before excluding clips, since trimming and leveling change
-  the recorder's measurements. For longer narration, record more 10–20 second passages with
+  transcripts too (`--lexicon` if the dataset was prepared with a non-default one). Review
+  warnings before excluding clips, since trimming and leveling change the recorder's measurements. For longer narration, record more 10–20 second passages with
   natural transitions. Keep some real reads out of training for comparison.
 - `--max-words` limits each generation after pronunciation substitutions. Start around the
   median words per minute divided by six for ten-second passes. Splits prefer sentences,
@@ -206,8 +208,10 @@ uv run python -m mevo.evaluate out/test/manifest.json --out out/review.html
   (question 0.40, statement 0.28, exclamation 0.32, comma 0.14, other 0.20), overriding the fixed gap.
 - `--verify` uses the same English Whisper model as splicing. First use may download weights.
   Each generated passage must match the last two normalized words and meet `--max-wer`
-  (default 0.15). A compact spelling of a spoken domain is allowed at the end. Technical
-  terms and numbers can still cause false rejections. Retries advance by the variant count.
+  (default 0.15). A compact spelling of a spoken domain is allowed at the end. Script and
+  transcript both go through the lexicon and the `episodes.asr_normalise` rewrites first, so
+  Whisper writing "SQL" for a spoken "sequel" still matches. Numbers and terms missing from the
+  lexicon can still cause false rejections. Retries advance by the variant count.
   After `--attempts` (default 3), longer passages split again. Failed passages of eight
   words or fewer stop the render. Check the log for failures and the manifest's checks
   for candidate seeds. Evaluate final WAVs separately to check splices.
@@ -235,8 +239,10 @@ Listen for cadence and emphasis even when scores are good. Reports contain trans
 For experimental LoRA, pass `--lora-rank 16` to `mevo.finetune.sft` with a separate
 `--out out/ft-lora` and the desired Base model via `--init`. Only talker attention projections
 get trainable FP32 adapters (scale 2, dropout 0.05). Checkpoints merge updates into ordinary
-custom voice weights. They still need full checkpoint disk space. Test with `--max-steps 1 --no-save`
-before a long run. No adapter-only resume is provided.
+custom voice weights, saved in fp32. GPU rendering loads them in bf16, which rounds small updates
+away: each save prints how much of the update a bf16 load keeps, with a warning when most of it is
+lost. Compare against `--device cpu`, which renders in fp32. Checkpoints still need full disk space.
+Test with `--max-steps 1 --no-save` before a long run. No adapter-only resume is provided.
 
 Run tests with `uv run python -m unittest discover -s tests`.
 
@@ -281,6 +287,9 @@ connects to the GPU machine. The request format is in the module docstring.
 uv run python -m mevo.worker            # keep running; Ctrl-C to stop
 uv run python -m mevo.worker --once     # handle the queue once
 ```
+
+A render may take `--render-timeout` seconds (default 3600; plans that verify get `attempts` times that). One that
+runs over is stopped and its request goes to `requests/failed/` with the end of its log.
 
 ## Reading real voice-over line by line (`mevo.episodes`)
 

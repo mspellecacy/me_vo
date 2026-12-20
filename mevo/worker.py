@@ -162,8 +162,8 @@ def validate(req, stem: str) -> dict:
 
 
 class Worker:
-    def __init__(self, remote: Remote, interval: int):
-        self.r, self.interval = remote, interval
+    def __init__(self, remote: Remote, interval: int, render_timeout: int = 3600):
+        self.r, self.interval, self.render_timeout = remote, interval, render_timeout
         self.state = "idle"
 
     def heartbeat(self):
@@ -210,16 +210,29 @@ class Worker:
         (local / "plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
         self.state = f"rendering {rid}"
         self.heartbeat()
+        try:
+            self.render(fname, stem, plan, local)
+        finally:
+            self.state = "idle"
+
+    def render(self, fname: str, stem: str, plan: dict, local: Path):
+        q, rid = self.r.path, plan["id"]
+        # Verification may render each passage up to `attempts` times, so it gets that many budgets.
+        limit = self.render_timeout * (plan.get("attempts", 3) if plan.get("verify") else 1)
         t0 = time.time()
-        with open(local / "render.log", "w") as lf:
-            rc = subprocess.run([sys.executable, "-m", "mevo.narrate", "--plan", str(local / "plan.json"),
-                                 "--out", str(local)], cwd=ROOT, stdout=lf, stderr=subprocess.STDOUT,
-                                timeout=3600).returncode
+        try:
+            with open(local / "render.log", "w") as lf:
+                rc = subprocess.run([sys.executable, "-m", "mevo.narrate", "--plan", str(local / "plan.json"),
+                                     "--out", str(local)], cwd=ROOT, stdout=lf, stderr=subprocess.STDOUT,
+                                    timeout=limit).returncode
+        except subprocess.TimeoutExpired:
+            rc = None
         logtext = (local / "render.log").read_text(errors="replace")
         if rc != 0:
-            self.state = "idle"
             tail = "\n".join(l for l in logtext.splitlines()[-25:])
-            self.fail(fname, stem, f"render failed (exit {rc}). Last lines of the log:\n{tail}")
+            why = (f"render failed (exit {rc})" if rc is not None else
+                   f"render timed out after {limit}s (worker --render-timeout {self.render_timeout})")
+            self.fail(fname, stem, f"{why}. Last lines of the log:\n{tail}")
             return
         manifest = json.loads((local / "manifest.json").read_text())
         files = sorted(str(p.relative_to(local)) for p in local.rglob("*.wav") if "_pieces" not in str(p))
@@ -233,9 +246,7 @@ class Worker:
                       f"mv {q('requests/processing/' + fname)} {q('requests/done/' + fname)}")
         except RuntimeError as e:
             log(f"upload of {rid} failed ({e}); the takes are in {local}, the request stays in processing/")
-            self.state = "idle"
             return
-        self.state = "idle"
         log(f"done {rid}: {', '.join(files)} ({result['render_seconds']}s)")
 
     def poll(self):
@@ -255,7 +266,11 @@ def main():
     ap.add_argument("--root", default=None, help="directory under the remote home (default: remote.root or mevo-out)")
     ap.add_argument("--interval", type=int, default=60, help="seconds between polls")
     ap.add_argument("--once", action="store_true")
+    ap.add_argument("--render-timeout", type=int, default=3600,
+                    help="seconds one render may take; plans that verify get `attempts` times this")
     args = ap.parse_args()
+    if args.render_timeout < 1:
+        ap.error("--render-timeout must be positive")
     args.host = args.host or config.get("remote", "host")
     args.root = args.root or config.get("remote", "root", default="mevo-out")
     if not args.host:
@@ -270,7 +285,7 @@ def main():
     except BlockingIOError:
         raise SystemExit("another mevo.worker is already running")
 
-    w = Worker(Remote(args.host, args.root), args.interval)
+    w = Worker(Remote(args.host, args.root), args.interval, args.render_timeout)
     log(f"worker up: {args.host}:~/{args.root}, polling every {args.interval}s")
     ready = False
     try:

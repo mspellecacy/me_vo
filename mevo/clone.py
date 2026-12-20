@@ -108,7 +108,8 @@ def render_preset(args, prof, options):
     text = args.text_file.read_text(encoding="utf-8") if args.text_file else args.text
     if not text.strip():
         raise SystemExit("empty text")
-    plan = {"model": "base-1.7B", "ref": "ref_tutorial", "level": "peak", "seed": 1,
+    # No ref in the preset or --ref-id: keep raw cloning's reference, the profile's dataset ref.wav (ref None).
+    plan = {"model": "base-1.7B", "ref": None, "level": "peak", "seed": 1,
             **options, "profile": prof.id, "mode": "full", "name": "take", "device": args.device,
             "lines": [{"id": "text", "text": text}], "gap": args.gap, "variants": args.variants,
             "lufs": -16.0}

@@ -1,19 +1,30 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
 import soundfile as sf
 import torch
 
-from mevo import audit, evaluate, narrate, quality
+from mevo import audit, config, evaluate, narrate, quality
+from mevo.audio import active_level_db
 from mevo.finetune import lora
+
+LEXICON = Path(__file__).resolve().parents[1] / "prompts/lexicon.tsv"
 
 
 class QualityTests(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.config = Path(tmp.name) / "config.json"
+        env = patch.dict(os.environ, MEVO_CONFIG=str(self.config))
+        env.start()
+        self.addCleanup(env.stop)
         self.voice = Mock()
         self.voice.say.return_value = (np.ones(2400, dtype=np.float32) * .1, 24000, .1)
         self.plan = dict(variants=3, gap=.45, verify=True)
@@ -81,6 +92,66 @@ class QualityTests(unittest.TestCase):
         pieces = [dict(file="a.wav", spoken="a"), dict(file="b.wav", spoken="b")]
         self.assertEqual(list(evaluate.recordings(dict(takes=[dict(pieces=pieces)]))),
                          [("a.wav", "a"), ("b.wav", "b")])
+
+    def test_lexicon_terms(self):
+        # The script is respelled before synthesis; Whisper may write either form.
+        rules = quality.load_rules(LEXICON)
+        for spoken, heard in (("Open the C L I", "open the cli"), ("Open the C L I", "open the c l i"),
+                              ("Now run this query in sequel", "now run this query in sql"),
+                              ("Now run this query in sequel", "now run this query in sequel"),
+                              ("Copy both U R Ls and the A P I key", "copy both urls and the api key")):
+            self.assertTrue(quality.score(spoken, heard, 2, rules=rules)["passed"], (spoken, heard))
+            self.assertTrue(quality.score(heard, spoken, 2, rules=rules)["passed"], (heard, spoken))
+        self.assertFalse(quality.score("Open the C L I", "open the cli", 2)["passed"])
+        self.assertFalse(quality.score("Open the C L I", "open the gooey", 2, rules=rules)["passed"])
+
+    @patch("mevo.quality.heard_words", return_value=[("now", 0, 1), ("open", 0, 1), ("the", 0, 1), ("cli", 0, 1)])
+    def test_verify_with_lexicon(self, heard):
+        plan = dict(self.plan, lexicon=str(LEXICON))
+        *_, history = quality.generate(self.voice, "Now open the C L I.", "ref", 1, plan, Mock())
+        self.assertEqual([c["passed"] for c in history], [True])
+
+    def test_asr_rewrites(self):
+        config.save({"episodes": {"asr_normalise": [["examplecorp", "example corp"]]}})
+        self.assertTrue(quality.score("Try Example Corp today", "try examplecorp today", 2)["passed"])
+
+    def test_split_levels_matched(self):
+        rng = np.random.default_rng(0)
+        quiet, loud = (rng.uniform(-a, a, 4800).astype(np.float32) for a in (.05, .4))
+        self.voice.say.side_effect = [(quiet, 24000, .1), (loud, 24000, .1)]
+        plan = dict(self.plan, verify=False, max_words=2)
+        y, sr, *_ = quality.generate(self.voice, "one two three four", "ref", 1, plan, Mock())
+        first, last = active_level_db(y[500:4000], sr), active_level_db(y[-4000:-500], sr)
+        self.assertAlmostEqual(first, last, delta=.5)
+
+    def test_unsplit_untouched(self):
+        y, *_ = quality.generate(self.voice, "one two three", "ref", 1, dict(self.plan, verify=False), Mock())
+        np.testing.assert_array_equal(y, self.voice.say.return_value[0])
+
+    def test_dataset_reference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            voice = object.__new__(narrate.Voice)
+            voice.profile, voice.prompts, voice.tts = SimpleNamespace(dataset=Path(folder), name="Alex"), {}, Mock()
+            with self.assertRaises(SystemExit):
+                voice.prompt(None)
+            sf.write(Path(folder) / "ref.wav", np.zeros(2400), 24000)
+            (Path(folder) / "ref.txt").write_text("Hello there.\n")
+            voice.prompt(None)
+            voice.tts.create_voice_clone_prompt.assert_called_once_with(
+                ref_audio=str(Path(folder) / "ref.wav"), ref_text="Hello there.")
+
+    def test_bf16_merge(self):
+        base = torch.nn.Linear(64, 32).to(torch.bfloat16)
+        model = torch.nn.Sequential(lora.Adapter(base, 2))
+        torch.nn.init.normal_(model[0].up.weight, std=1e-3)
+        torch.nn.init.normal_(model[0].down.weight, std=1e-3)
+        notes = []
+        state = lora.checkpoint_state(model, log=notes.append)
+        delta = 2 * model[0].up.weight.float() @ model[0].down.weight.float()
+        self.assertEqual(state["0.weight"].dtype, torch.float32)
+        torch.testing.assert_close(state["0.weight"], base.weight.float() + delta)
+        self.assertEqual(state["0.bias"].dtype, torch.bfloat16)
+        self.assertIn("WARNING", notes[0])
 
     def test_merged_weights(self):
         model = torch.nn.Sequential(lora.Adapter(torch.nn.Linear(8, 4), 2)).eval()

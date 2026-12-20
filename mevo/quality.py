@@ -1,9 +1,13 @@
 """Optional English ASR checks and phrase-aware generation."""
 
+import re
+from pathlib import Path
+
 import numpy as np
 
-from mevo.audio import trim
-from mevo.splice import heard_words, norm_words
+from mevo import config
+from mevo.audio import active_level_db, trim
+from mevo.splice import heard_words
 
 PRESETS = {
     "tutorial": dict(temperature=.7, top_p=.85, top_k=40, repetition_penalty=1.05),
@@ -12,9 +16,46 @@ PRESETS = {
 }
 
 
-def score(text, heard, seconds, tolerance=.15):
-    expected = norm_words(text)
-    words = norm_words(heard)
+def normalise(s):
+    """Lowercase words, with the configured ASR rewrites (episodes.asr_normalise) applied."""
+    s = s.lower().replace("&", " and ")
+    for a, b in config.get("episodes", "asr_normalise", default=[]):
+        s = s.replace(a, b)
+    return re.sub(r"[^a-z0-9' ]", " ", s).split()
+
+
+def load_rules(path):
+    """Lexicon entries (written -> spoken) as normalised word sequences, longest first."""
+    rules = set()
+    path = Path(path) if path else None
+    if path and path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#") and "\t" in line:
+                written, spoken = (tuple(normalise(part)) for part in line.split("\t", 1))
+                if written and written != spoken:
+                    rules.add((written, spoken))
+    return tuple(sorted(rules, key=lambda r: (-len(r[0]), r)))
+
+
+def canonical(text, rules=()):
+    """Words in their spoken form. The script is respelled before synthesis, but Whisper may write a
+    term either way ("SQL" or "sequel"), so both sides go through the lexicon, case-insensitively."""
+    words, out, i = normalise(text), [], 0
+    while i < len(words):
+        for written, spoken in rules:
+            if tuple(words[i:i + len(written)]) == written:
+                out += spoken
+                i += len(written)
+                break
+        else:
+            out.append(words[i])
+            i += 1
+    return out
+
+
+def score(text, heard, seconds, tolerance=.15, rules=()):
+    expected = canonical(text, rules)
+    words = canonical(heard, rules)
     # A recognizer may collapse a spoken domain into a single name and suffix.
     # Expand only an exact match, before both scoring and checking the ending.
     if len(expected) >= 3 and expected[-2] == "dot" and len(words) >= 2 and words[-1] == expected[-1]:
@@ -31,12 +72,15 @@ def score(text, heard, seconds, tolerance=.15):
     wer = row[-1] / max(1, len(expected))
     ending = bool(expected) and words[-2:] == expected[-2:]
     return dict(heard=heard, wer=wer, ending=ending, passed=ending and wer <= tolerance,
-                wpm=round(60 * len(words) / max(seconds, .001), 1))
+                wpm=round(60 * len(normalise(heard)) / max(seconds, .001), 1))
 
 
-def evaluate(text, y, sr, tolerance=.15):
+def evaluate(text, y, sr, tolerance=.15, rules=None):
+    """Score audio against text. rules: from load_rules (default: the configured lexicon)."""
+    if rules is None:
+        rules = load_rules(config.lexicon())
     heard = " ".join(w for w, *_ in heard_words(y, sr))
-    return score(text, heard, len(y) / sr, tolerance)
+    return score(text, heard, len(y) / sr, tolerance, rules)
 
 
 def phrases(text, limit):
@@ -69,6 +113,8 @@ def generate(voice, text, ref, seed, plan, log):
     """Return raw audio and a record of every candidate, including rejected parents."""
     limit = plan.get("max_words", 0)
     attempts = plan.get("attempts", 3) if plan.get("verify") else 1
+    # The same lexicon run_plan respelled the text with.
+    rules = load_rules(plan.get("lexicon") or config.lexicon()) if plan.get("verify") else ()
     history = []
     elapsed = 0.
 
@@ -82,7 +128,7 @@ def generate(voice, text, ref, seed, plan, log):
                 if limit:
                     history.append(dict(text=part, seed=actual, ref=ref))
                 return y, sr
-            result = evaluate(part, y, sr, plan.get("max_wer", .15))
+            result = evaluate(part, y, sr, plan.get("max_wer", .15), rules)
             history.append(dict(text=part, seed=actual, ref=ref, **result))
             if result["passed"]:
                 return y, sr
@@ -96,7 +142,11 @@ def generate(voice, text, ref, seed, plan, log):
         for part in parts:
             y, sr = render(part)
             if len(parts) > 1:
+                # Separate generations come out at different levels: match them before joining.
                 y = trim(y, sr)
+                level = active_level_db(y, sr)
+                if level > -90:
+                    y = y * np.float32(10 ** ((-20.0 - level) / 20))
             chunks.extend((y, np.zeros(round(sr * pause(part, plan["gap"], plan.get("adaptive"))),
                                        dtype=np.float32)))
         return np.concatenate(chunks[:-1]), sr
